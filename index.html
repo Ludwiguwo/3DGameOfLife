@@ -1,0 +1,406 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>3D Game of Life</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: #0a0a1a;
+    color: #e0e0e0;
+    font-family: system-ui, sans-serif;
+    overflow: hidden;
+  }
+  canvas { display: block; }
+
+  #controls {
+    position: absolute;
+    top: 16px;
+    left: 16px;
+    background: rgba(10, 10, 30, 0.85);
+    backdrop-filter: blur(12px);
+    border: 1px solid rgba(100, 140, 255, 0.2);
+    border-radius: 12px;
+    padding: 20px;
+    min-width: 260px;
+    z-index: 10;
+    user-select: none;
+  }
+  #controls h1 {
+    font-size: 18px;
+    font-weight: 600;
+    margin-bottom: 16px;
+    color: #8ab4ff;
+    letter-spacing: 0.5px;
+  }
+  .btn-row { display: flex; gap: 8px; margin-bottom: 16px; }
+  button {
+    flex: 1;
+    padding: 8px 0;
+    border: 1px solid rgba(100, 140, 255, 0.3);
+    border-radius: 8px;
+    background: rgba(40, 50, 100, 0.5);
+    color: #c0d4ff;
+    font-size: 14px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background 0.2s, border-color 0.2s;
+  }
+  button:hover {
+    background: rgba(60, 80, 160, 0.6);
+    border-color: rgba(100, 160, 255, 0.6);
+  }
+  button.active {
+    background: rgba(60, 100, 200, 0.6);
+    border-color: #6ea8ff;
+    color: #fff;
+  }
+  .slider-group {
+    margin-bottom: 12px;
+  }
+  .slider-group label {
+    display: flex;
+    justify-content: space-between;
+    font-size: 13px;
+    margin-bottom: 4px;
+    color: #a0b0d0;
+  }
+  .slider-group label span {
+    color: #8ab4ff;
+    font-weight: 600;
+  }
+  input[type="range"] {
+    width: 100%;
+    accent-color: #6ea8ff;
+    height: 6px;
+    cursor: pointer;
+  }
+  .divider {
+    height: 1px;
+    background: rgba(100, 140, 255, 0.15);
+    margin: 14px 0;
+  }
+  .stats {
+    font-size: 12px;
+    color: #7080a0;
+    margin-top: 4px;
+  }
+  .stats span {
+    color: #a0b8e0;
+    font-weight: 500;
+  }
+  .rule-section {
+    font-size: 12px;
+    color: #607090;
+    margin-top: 2px;
+  }
+</style>
+</head>
+<body>
+
+<div id="controls">
+  <h1>⬡ 3D Game of Life</h1>
+
+  <div class="btn-row">
+    <button id="btn-toggle" class="active">▶ Start</button>
+    <button id="btn-reset">↻ Reset</button>
+  </div>
+
+  <div class="divider"></div>
+
+  <div class="slider-group">
+    <label>Speed <span id="speed-val">10</span> fps</label>
+    <input type="range" id="speed" min="1" max="60" value="10">
+  </div>
+
+  <div class="slider-group">
+    <label>Survival: <span id="survival-display">4,5</span></label>
+    <input type="range" id="survival-min" min="0" max="26" value="4">
+    <input type="range" id="survival-max" min="0" max="26" value="5">
+    <div class="rule-section">Live cell survives with 4–5 neighbors</div>
+  </div>
+
+  <div class="slider-group">
+    <label>Birth: <span id="birth-display">5</span></label>
+    <input type="range" id="birth" min="0" max="26" value="5">
+    <div class="rule-section">Dead cell is born with exactly 5 neighbors</div>
+  </div>
+
+  <div class="slider-group">
+    <label>Cell size <span id="cellsize-val">0.85</span></label>
+    <input type="range" id="cellsize" min="3" max="10" value="8" step="1">
+  </div>
+
+  <div class="divider"></div>
+
+  <div class="stats">
+    Generation: <span id="gen-count">0</span><br>
+    Population: <span id="pop-count">0</span>
+  </div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script>
+const SIZE = 20;
+const GRID_SIZE = SIZE * SIZE * SIZE;
+
+// Grid data (flat array for performance)
+let grid = new Uint8Array(GRID_SIZE);
+let nextGrid = new Uint8Array(GRID_SIZE);
+
+// Rules
+let survivalMin = 4, survivalMax = 5;
+let birthCount = 5;
+
+// State
+let running = false;
+let generation = 0;
+let fps = 10;
+let cellSize = 0.85;
+let lastStepTime = 0;
+
+// Three.js setup
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0a0a1a);
+
+const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 200);
+camera.position.set(28, 22, 28);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+document.body.appendChild(renderer.domElement);
+
+const controls = new THREE.OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.08;
+controls.target.set(SIZE / 2, SIZE / 2, SIZE / 2);
+
+// Lighting
+const ambientLight = new THREE.AmbientLight(0x334466, 0.6);
+scene.add(ambientLight);
+
+const dirLight = new THREE.DirectionalLight(0xffffff, 0.8);
+dirLight.position.set(30, 40, 30);
+scene.add(dirLight);
+
+const pointLight = new THREE.PointLight(0x4488ff, 0.4, 100);
+pointLight.position.set(-10, 20, -10);
+scene.add(pointLight);
+
+// Create wireframe box for the grid boundary
+const boxGeo = new THREE.BoxGeometry(SIZE, SIZE, SIZE);
+const boxEdges = new THREE.EdgesGeometry(boxGeo);
+const boxMat = new THREE.LineBasicMaterial({ color: 0x1a2040, transparent: true, opacity: 0.5 });
+const boxWireframe = new THREE.LineSegments(boxEdges, boxMat);
+boxWireframe.position.set(SIZE / 2 - 0.5, SIZE / 2 - 0.5, SIZE / 2 - 0.5);
+scene.add(boxWireframe);
+
+// Instanced mesh for live cells
+const cellGeometry = new THREE.BoxGeometry(1, 1, 1);
+const cellMaterial = new THREE.MeshPhongMaterial({
+  color: 0x4488ff,
+  emissive: 0x112244,
+  shininess: 80,
+  transparent: true,
+  opacity: 0.92,
+});
+
+const instancedMesh = new THREE.InstancedMesh(cellGeometry, cellMaterial, GRID_SIZE);
+instancedMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+
+// Color palette: blue for alive, dim for dead
+const colorAlive = new THREE.Color(0x4488ff);
+const colorDead = new THREE.Color(0x0a0a1a);
+const dummy = new THREE.Object3D();
+
+// Initialize instances off-screen
+for (let i = 0; i < GRID_SIZE; i++) {
+  dummy.position.set(0, -1000, 0);
+  dummy.updateMatrix();
+  instancedMesh.setMatrixAt(i, dummy.matrix);
+}
+instancedMesh.instanceMatrix.needsUpdate = true;
+
+scene.add(instancedMesh);
+
+// Grid helper (subtle)
+const gridHelper = new THREE.GridHelper(SIZE, SIZE, 0x111830, 0x0d1225);
+gridHelper.position.set(SIZE / 2 - 0.5, -0.5, SIZE / 2 - 0.5);
+scene.add(gridHelper);
+
+// Random initialization
+function randomize() {
+  for (let i = 0; i < GRID_SIZE; i++) {
+    grid[i] = Math.random() < 0.3 ? 1 : 0;
+  }
+  generation = 0;
+  updateInstances();
+  updateStats();
+}
+
+// Count 26 neighbors
+function countNeighbors(x, y, z) {
+  let count = 0;
+  for (let dx = -1; dx <= 1; dx++) {
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dz = -1; dz <= 1; dz++) {
+        if (dx === 0 && dy === 0 && dz === 0) continue;
+        const nx = x + dx, ny = y + dy, nz = z + dz;
+        if (nx >= 0 && nx < SIZE && ny >= 0 && ny < SIZE && nz >= 0 && nz < SIZE) {
+          count += grid[nx + ny * SIZE + nz * SIZE * SIZE];
+        }
+      }
+    }
+  }
+  return count;
+}
+
+// Compute next generation
+function step() {
+  let pop = 0;
+  for (let z = 0; z < SIZE; z++) {
+    for (let y = 0; y < SIZE; y++) {
+      for (let x = 0; x < SIZE; x++) {
+        const idx = x + y * SIZE + z * SIZE * SIZE;
+        const n = countNeighbors(x, y, z);
+        if (grid[idx]) {
+          nextGrid[idx] = (n >= survivalMin && n <= survivalMax) ? 1 : 0;
+        } else {
+          nextGrid[idx] = (n === birthCount) ? 1 : 0;
+        }
+        pop += nextGrid[idx];
+      }
+    }
+  }
+  // Swap
+  const tmp = grid;
+  grid = nextGrid;
+  nextGrid = tmp;
+  generation++;
+  return pop;
+}
+
+// Update instanced mesh
+function updateInstances() {
+  let pop = 0;
+  for (let z = 0; z < SIZE; z++) {
+    for (let y = 0; y < SIZE; y++) {
+      for (let x = 0; x < SIZE; x++) {
+        const idx = x + y * SIZE + z * SIZE * SIZE;
+        if (grid[idx]) {
+          dummy.position.set(x, y, z);
+          dummy.scale.setScalar(cellSize);
+          dummy.updateMatrix();
+          instancedMesh.setMatrixAt(idx, dummy.matrix);
+          instancedMesh.setColorAt(idx, colorAlive);
+          pop++;
+        } else {
+          dummy.position.set(0, -1000, 0);
+          dummy.updateMatrix();
+          instancedMesh.setMatrixAt(idx, dummy.matrix);
+          instancedMesh.setColorAt(idx, colorDead);
+        }
+      }
+    }
+  }
+  instancedMesh.instanceMatrix.needsUpdate = true;
+  if (instancedMesh.instanceColor) instancedMesh.instanceColor.needsUpdate = true;
+  return pop;
+}
+
+// UI
+const btnToggle = document.getElementById('btn-toggle');
+const btnReset = document.getElementById('btn-reset');
+const speedSlider = document.getElementById('speed');
+const survivalMinSlider = document.getElementById('survival-min');
+const survivalMaxSlider = document.getElementById('survival-max');
+const birthSlider = document.getElementById('birth');
+const cellSizeSlider = document.getElementById('cellsize');
+const speedVal = document.getElementById('speed-val');
+const survivalDisplay = document.getElementById('survival-display');
+const birthDisplay = document.getElementById('birth-display');
+const cellSizeVal = document.getElementById('cellsize-val');
+const genCount = document.getElementById('gen-count');
+const popCount = document.getElementById('pop-count');
+
+function updateStats() {
+  genCount.textContent = generation;
+  popCount.textContent = updateInstances();
+}
+
+btnToggle.addEventListener('click', () => {
+  running = !running;
+  btnToggle.textContent = running ? '⏸ Pause' : '▶ Start';
+  btnToggle.classList.toggle('active', running);
+});
+
+btnReset.addEventListener('click', () => {
+  running = false;
+  btnToggle.textContent = '▶ Start';
+  btnToggle.classList.remove('active');
+  randomize();
+});
+
+speedSlider.addEventListener('input', () => {
+  fps = parseInt(speedSlider.value);
+  speedVal.textContent = fps;
+});
+
+survivalMinSlider.addEventListener('input', () => {
+  survivalMin = parseInt(survivalMinSlider.value);
+  updateRuleDisplay();
+});
+
+survivalMaxSlider.addEventListener('input', () => {
+  survivalMax = parseInt(survivalMaxSlider.value);
+  updateRuleDisplay();
+});
+
+birthSlider.addEventListener('input', () => {
+  birthCount = parseInt(birthSlider.value);
+  birthDisplay.textContent = birthCount;
+});
+
+cellSizeSlider.addEventListener('input', () => {
+  cellSize = parseInt(cellSizeSlider.value) / 10;
+  cellSizeVal.textContent = cellSize.toFixed(2);
+});
+
+function updateRuleDisplay() {
+  survivalDisplay.textContent = `${survivalMin},${survivalMax}`;
+}
+
+// Animation loop
+function animate(time) {
+  requestAnimationFrame(animate);
+  controls.update();
+
+  if (running) {
+    const interval = 1000 / fps;
+    if (time - lastStepTime >= interval) {
+      step();
+      updateInstances();
+      updateStats();
+      lastStepTime = time;
+    }
+  }
+
+  renderer.render(scene, camera);
+}
+
+// Handle resize
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+// Start
+randomize();
+animate(0);
+</script>
+</body>
+</html>
